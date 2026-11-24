@@ -52,5 +52,17 @@ namespace Pathly_Interfaces.IService
         /// credit packs top up the ledger.
         /// </summary>
         Task<bool> MarkPaymentSucceededAsync(string reference, string? providerTransactionRef);
+
+        /// <summary>
+        /// Applies a verified provider webhook: confirms first charges (checking amount and
+        /// currency), extends subscriptions on renewal, and stops auto-renew on cancellation.
+        /// </summary>
+        Task ProcessWebhookEventAsync(GatewayWebhookEvent webhookEvent);
+
+        /// <summary>Publishable key the checkout UI may use; never a secret.</summary>
+        string? PublicKey { get; }
+
+        /// <summary>True when running against test keys (no real money moves).</summary>
+        bool IsTestMode { get; }
     }
 }

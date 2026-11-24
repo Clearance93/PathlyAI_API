@@ -55,6 +55,10 @@ namespace Pathly_Services
         /// <summary>True when the gateway has credentials and can start a real checkout.</summary>
         public bool PaymentsEnabled => _Gateway.IsConfigured;
 
+        public string? PublicKey => string.IsNullOrWhiteSpace(_Paystack.PublicKey) ? null : _Paystack.PublicKey.Trim();
+
+        public bool IsTestMode => _Paystack.SecretKey.TrimStart().StartsWith("sk_test_", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>
         /// True when the current environment allows activating a plan without a payment
         /// provider. Guarded by both Development and an explicit configuration flag.
@@ -266,7 +270,7 @@ namespace Pathly_Services
 
             if (transaction.Status != PaymentStatus.Success)
             {
-                var verification = await _Gateway.VerifyTransactionAsync(reference);
+                var verification = await _Gateway.VerifyTransactionAsync(reference, transaction.AmountInCents, transaction.Currency);
 
                 if (verification is null || !verification.Paid)
                 {
@@ -407,6 +411,147 @@ namespace Pathly_Services
                 reference, transaction.Purpose, transaction.UserId);
 
             return true;
+        }
+
+        public async Task ProcessWebhookEventAsync(GatewayWebhookEvent webhookEvent)
+        {
+            switch (webhookEvent.Event)
+            {
+                case "charge.success":
+                    await HandleChargeSuccessAsync(webhookEvent);
+                    break;
+
+                case "subscription.disable":
+                case "subscription.not_renew":
+                    await StopAutoRenewAsync(webhookEvent);
+                    break;
+
+                case "invoice.payment_failed":
+                    _Logger.LogWarning("Paystack renewal payment failed for {Email} (subscription {Subscription}).",
+                        webhookEvent.CustomerEmail, webhookEvent.SubscriptionCode);
+                    break;
+
+                default:
+                    _Logger.LogDebug("Ignoring Paystack webhook event {Event}.", webhookEvent.Event);
+                    break;
+            }
+        }
+
+        private async Task HandleChargeSuccessAsync(GatewayWebhookEvent ev)
+        {
+            if (string.IsNullOrWhiteSpace(ev.Reference))
+            {
+                return;
+            }
+
+            var transaction = await _Unit.PaymentTransaction.GetByReferenceAsync(ev.Reference);
+
+            if (transaction is not null)
+            {
+                // First charge for a checkout we started: never trust the notification alone —
+                // the amount and currency must match what we asked Paystack to charge.
+                if (ev.AmountInCents is not null && ev.AmountInCents != transaction.AmountInCents)
+                {
+                    _Logger.LogWarning("Webhook amount mismatch for {Reference}: expected {Expected}, got {Actual}.",
+                        ev.Reference, transaction.AmountInCents, ev.AmountInCents);
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(ev.Currency) &&
+                    !string.Equals(ev.Currency, transaction.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    _Logger.LogWarning("Webhook currency mismatch for {Reference}.", ev.Reference);
+                    return;
+                }
+
+                await MarkPaymentSucceededAsync(ev.Reference, ev.ProviderTransactionRef);
+                return;
+            }
+
+            // Unknown reference + a recurring plan = a Paystack-initiated renewal charge.
+            await RenewSubscriptionAsync(ev);
+        }
+
+        private async Task RenewSubscriptionAsync(GatewayWebhookEvent ev)
+        {
+            if (string.IsNullOrWhiteSpace(ev.ProviderPlanCode) || string.IsNullOrWhiteSpace(ev.CustomerEmail))
+            {
+                _Logger.LogWarning("Webhook received for unknown payment reference {Reference}.", ev.Reference);
+                return;
+            }
+
+            var user = await _Unit.User.GetTheUserByEmail(ev.CustomerEmail);
+            var plan = await FindPlanByProviderCodeAsync(ev.ProviderPlanCode);
+
+            if (user is null || plan is null)
+            {
+                _Logger.LogWarning("Could not match renewal {Reference} to a user/plan ({Email}, {PlanCode}).",
+                    ev.Reference, ev.CustomerEmail, ev.ProviderPlanCode);
+                return;
+            }
+
+            if (ev.AmountInCents is not null && ev.AmountInCents != plan.PriceInCents)
+            {
+                _Logger.LogWarning("Renewal {Reference} amount {Actual} differs from plan price {Expected}.",
+                    ev.Reference, ev.AmountInCents, plan.PriceInCents);
+                return;
+            }
+
+            await _Unit.PaymentTransaction.AddAsync(new PaymentTransaction
+            {
+                PaymentTransactionId = Guid.NewGuid(),
+                UserId = user.Id,
+                PlanId = plan.PlanId,
+                Purpose = PaymentPurpose.Subscription,
+                AmountInCents = ev.AmountInCents ?? plan.PriceInCents,
+                Currency = ev.Currency ?? plan.Currency,
+                Status = PaymentStatus.Success,
+                Reference = ev.Reference!,
+                ProviderTransactionRef = ev.ProviderTransactionRef,
+                CompletedAtUtc = DateTime.UtcNow
+            });
+
+            await GrantPlanAsync(user.Id, plan, ev.SubscriptionCode ?? ev.ProviderTransactionRef);
+            await _Unit.SaveChangesAsync();
+
+            _Logger.LogInformation("Subscription {PlanCode} renewed for user {UserId} ({Reference}).",
+                plan.Code, user.Id, ev.Reference);
+        }
+
+        private async Task StopAutoRenewAsync(GatewayWebhookEvent ev)
+        {
+            if (string.IsNullOrWhiteSpace(ev.CustomerEmail))
+            {
+                return;
+            }
+
+            var user = await _Unit.User.GetTheUserByEmail(ev.CustomerEmail);
+
+            if (user is null)
+            {
+                return;
+            }
+
+            var subscription = await _Unit.UserSubscription.GetActiveForUserAsync(user.Id);
+
+            if (subscription is null)
+            {
+                return;
+            }
+
+            // Access continues to the end of the paid period; it simply won't renew.
+            subscription.AutoRenew = false;
+            _Unit.UserSubscription.Update(subscription);
+            await _Unit.SaveChangesAsync();
+
+            _Logger.LogInformation("Auto-renew switched off for user {UserId} ({Event}).", user.Id, ev.Event);
+        }
+
+        private async Task<Plan?> FindPlanByProviderCodeAsync(string providerPlanCode)
+        {
+            var plans = await _Unit.Plan.GetActivePlansAsync();
+
+            return plans.FirstOrDefault(p => string.Equals(ResolveProviderPlanCode(p), providerPlanCode, StringComparison.Ordinal));
         }
 
         /// <summary>Gives the user whatever the successful payment bought.</summary>

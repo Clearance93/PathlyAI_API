@@ -47,6 +47,12 @@ namespace Pathly_DTOs
 
         /// <summary>True only when a signed-in user may activate a plan without paying (dev only).</summary>
         public bool DevActivationEnabled { get; set; }
+
+        /// <summary>Paystack publishable key (safe for the browser); null when not configured.</summary>
+        public string? PublicKey { get; set; }
+
+        /// <summary>True when running against Paystack test keys (no real money moves).</summary>
+        public bool IsTestMode { get; set; }
     }
 
     /// <summary>The caller's live entitlement state: current plan + month-to-date consumption.</summary>

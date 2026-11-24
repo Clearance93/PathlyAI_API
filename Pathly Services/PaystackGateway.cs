@@ -99,7 +99,7 @@ namespace Pathly_Services
             return new GatewayCheckoutResult { Success = false, ErrorMessage = "Unexpected response from the payment provider." };
         }
 
-        public async Task<GatewayVerificationResult?> VerifyTransactionAsync(string reference)
+        public async Task<GatewayVerificationResult?> VerifyTransactionAsync(string reference, long? expectedAmountInCents = null, string? expectedCurrency = null)
         {
             if (!IsConfigured || string.IsNullOrWhiteSpace(reference))
             {
@@ -136,9 +136,29 @@ namespace Pathly_Services
                 providerRef = id.ValueKind == JsonValueKind.Number ? id.GetInt64().ToString() : id.ToString();
             }
 
+            var paid = string.Equals(status, "success", StringComparison.OrdinalIgnoreCase);
+
+            // A "success" for the wrong amount or currency must never unlock a plan.
+            if (paid && expectedAmountInCents is not null && data.TryGetProperty("amount", out var amount) &&
+                amount.ValueKind == JsonValueKind.Number && amount.GetInt64() != expectedAmountInCents)
+            {
+                _Logger.LogWarning("Paystack verify amount mismatch for {Reference}: expected {Expected}, got {Actual}.",
+                    reference, expectedAmountInCents, amount.GetInt64());
+                paid = false;
+                status = "amount_mismatch";
+            }
+
+            if (paid && !string.IsNullOrWhiteSpace(expectedCurrency) && data.TryGetProperty("currency", out var currency) &&
+                !string.Equals(currency.GetString(), expectedCurrency, StringComparison.OrdinalIgnoreCase))
+            {
+                _Logger.LogWarning("Paystack verify currency mismatch for {Reference}.", reference);
+                paid = false;
+                status = "currency_mismatch";
+            }
+
             return new GatewayVerificationResult
             {
-                Paid = string.Equals(status, "success", StringComparison.OrdinalIgnoreCase),
+                Paid = paid,
                 ProviderTransactionRef = providerRef,
                 ErrorMessage = status
             };
@@ -156,6 +176,51 @@ namespace Pathly_Services
             return CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(expected),
                 Encoding.UTF8.GetBytes(signatureHeader));
+        }
+
+        public GatewayWebhookEvent? ParseWebhook(string rawBody)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(rawBody);
+                var root = doc.RootElement;
+
+                if (!root.TryGetProperty("event", out var ev) || !root.TryGetProperty("data", out var data) ||
+                    data.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
+                static string? Str(JsonElement e, string name) =>
+                    e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                        ? v.GetString() : null;
+
+                var result = new GatewayWebhookEvent
+                {
+                    Event = ev.GetString() ?? string.Empty,
+                    Reference = Str(data, "reference"),
+                    Currency = Str(data, "currency"),
+                    SubscriptionCode = Str(data, "subscription_code"),
+                    CustomerEmail = data.TryGetProperty("customer", out var customer) ? Str(customer, "email") : null,
+                    ProviderPlanCode = data.TryGetProperty("plan", out var plan) ? Str(plan, "plan_code") : null
+                };
+
+                if (data.TryGetProperty("amount", out var amount) && amount.ValueKind == JsonValueKind.Number)
+                {
+                    result.AmountInCents = amount.GetInt64();
+                }
+
+                if (data.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number)
+                {
+                    result.ProviderTransactionRef = id.GetInt64().ToString();
+                }
+
+                return result;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         private string ComputeSignature(string rawBody)

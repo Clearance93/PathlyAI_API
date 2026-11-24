@@ -11,6 +11,9 @@ namespace Pathly_Core
         /// <summary>Secret key from the Paystack dashboard. Store in user secrets / env vars only.</summary>
         public string SecretKey { get; set; } = string.Empty;
 
+        /// <summary>Publishable key (pk_test_/pk_live_). Safe to expose to the browser.</summary>
+        public string PublicKey { get; set; } = string.Empty;
+
         /// <summary>
         /// Where Paystack sends the browser after a successful payment. The SPA route verifies
         /// the payment with the API and then shows the upgraded plan.

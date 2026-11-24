@@ -47,7 +47,9 @@ namespace PathlyAI_API.Controllers
             return Ok(new BillingConfigDto
             {
                 PaymentsEnabled = _Billing.PaymentsEnabled,
-                DevActivationEnabled = _Billing.DevActivationEnabled
+                DevActivationEnabled = _Billing.DevActivationEnabled,
+                PublicKey = _Billing.PublicKey,
+                IsTestMode = _Billing.IsTestMode
             });
         }
 
@@ -149,19 +151,11 @@ namespace PathlyAI_API.Controllers
                 return Unauthorized(new { message = "Invalid webhook signature." });
             }
 
-            using var doc = System.Text.Json.JsonDocument.Parse(rawBody);
+            var webhookEvent = _Gateway.ParseWebhook(rawBody);
 
-            var eventName = doc.RootElement.GetProperty("event").GetString();
-            var data = doc.RootElement.GetProperty("data");
-
-            if (eventName == "charge.success")
+            if (webhookEvent is not null)
             {
-                var reference = data.TryGetProperty("reference", out var r) ? r.GetString() : null;
-
-                if (!string.IsNullOrWhiteSpace(reference))
-                {
-                    await _Billing.MarkPaymentSucceededAsync(reference, null);
-                }
+                await _Billing.ProcessWebhookEventAsync(webhookEvent);
             }
 
             return Ok();
