@@ -134,7 +134,18 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowedOrigins", policy =>
     {
-        var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+        var configured = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+
+        // Production front-end origins are always allowed, so a protected/older server-side
+        // appsettings.json can never lock the live site out.
+        string[] productionOrigins =
+        [
+            "https://pathlyai.co.za",
+            "https://www.pathlyai.co.za",
+            "https://pathlyai-346.netlify.app"
+        ];
+
+        var origins = configured.Union(productionOrigins, StringComparer.OrdinalIgnoreCase).ToArray();
 
         if (origins.Length > 0)
         {
