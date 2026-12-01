@@ -19,7 +19,7 @@ namespace Pathly_Core
         /// the payment with the API and then shows the upgraded plan.
         /// Defaults to the production SPA callback; override per environment.
         /// </summary>
-        public string CallbackUrl { get; set; } = "https://pathly-ai.netlify.app/payment/callback";
+        public string CallbackUrl { get; set; } = "https://pathlyai.co.za/payment/callback";
 
         /// <summary>
         /// Optional mapping of catalogue plan codes to Paystack recurring-plan codes
